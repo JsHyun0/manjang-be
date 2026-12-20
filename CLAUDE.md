@@ -23,7 +23,7 @@ Single `app/` package — no sub-packages except `routers/`.
 |------|------|
 | `main.py` | FastAPI app, CORS middleware, router registration |
 | `config.py` | Env loading with `get_env()` (strips stray quotes); `get_allowed_origins()` accepts JSON array or CSV string; dev + prod origins always merged in |
-| `db.py` | `get_supabase()` — TTL-cached singleton Supabase client (default 5 min, `SUPABASE_CLIENT_TTL_SECONDS`); also contains legacy helper functions (`create_user`, `create_debate`, etc.) that are not used by routers |
+| `db.py` | `get_supabase()` — TTL-cached singleton Supabase client (default 5 min, `SUPABASE_CLIENT_TTL_SECONDS`) |
 | `models.py` | Pydantic v2 models for all three domains |
 | `routers/debates.py` | Debates CRUD + participants (`debate_participants` table) + winner setting |
 | `routers/reservations.py` | Room reservations — overlap check helper, opponent-booking warning logic, `/month` bulk query endpoint |

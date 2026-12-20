@@ -219,8 +219,10 @@ def update_reservation(reservation_id: str, payload: ReservationUpdate, user_id:
     if not update_dict:
         return exists.data[0]
 
-    sb.table("reservations").update(update_dict).eq("id", reservation_id).execute()
-    # supabase-py 2.x는 update 후 select 체이닝을 지원하지 않으므로 별도 재조회
+    updated = sb.table("reservations").update(update_dict).eq("id", reservation_id).execute()
+    # update는 기본적으로 변경된 행을 돌려주므로 재조회 왕복을 생략한다
+    if updated.data:
+        return updated.data[0]
     row = sb.table("reservations").select("*").eq("id", reservation_id).limit(1).execute()
     if not row.data:
         raise HTTPException(status_code=404, detail="Reservation not found")
