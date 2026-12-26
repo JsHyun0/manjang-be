@@ -265,4 +265,71 @@ create table if not exists public.records (
 create index if not exists idx_records_date on public.records(date desc);
 create index if not exists idx_records_category on public.records(category);
 
+-- --------------------------------------------
+-- 8) Row Level Security
+--    프론트는 anon/authenticated 키로 토론을 직접 읽고 쓴다. 백엔드는 service role이라 RLS를 우회한다.
+-- --------------------------------------------
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+as $$
+  select exists (
+    select 1 from public.users
+    where id = auth.uid() and role = 'admin'
+  );
+$$;
+
+alter table public.users enable row level security;
+alter table public.debates enable row level security;
+alter table public.debate_participants enable row level security;
+alter table public.reservations enable row level security;
+alter table public.records enable row level security;
+
+do $$
+declare
+  t text;
+begin
+  -- 공개 읽기 + 관리자 쓰기
+  foreach t in array array['debates', 'debate_participants', 'records'] loop
+    execute format('drop policy if exists %1$s_select_public on public.%1$s', t);
+    execute format('create policy %1$s_select_public on public.%1$s for select to anon, authenticated using (true)', t);
+    execute format('drop policy if exists %1$s_insert_admin on public.%1$s', t);
+    execute format('create policy %1$s_insert_admin on public.%1$s for insert to authenticated with check (public.is_admin())', t);
+    execute format('drop policy if exists %1$s_update_admin on public.%1$s', t);
+    execute format('create policy %1$s_update_admin on public.%1$s for update to authenticated using (public.is_admin())', t);
+    execute format('drop policy if exists %1$s_delete_admin on public.%1$s', t);
+    execute format('create policy %1$s_delete_admin on public.%1$s for delete to authenticated using (public.is_admin())', t);
+  end loop;
+end $$;
+
+drop policy if exists reservations_select_public on public.reservations;
+create policy reservations_select_public on public.reservations
+  for select to anon, authenticated using (true);
+drop policy if exists reservations_insert_own on public.reservations;
+create policy reservations_insert_own on public.reservations
+  for insert to authenticated with check (reserved_by = auth.uid() or public.is_admin());
+drop policy if exists reservations_update_owner_admin on public.reservations;
+create policy reservations_update_owner_admin on public.reservations
+  for update to authenticated using (reserved_by = auth.uid() or public.is_admin());
+drop policy if exists reservations_delete_owner_admin on public.reservations;
+create policy reservations_delete_owner_admin on public.reservations
+  for delete to authenticated using (reserved_by = auth.uid() or public.is_admin());
+
+drop policy if exists users_select_authenticated on public.users;
+create policy users_select_authenticated on public.users
+  for select to authenticated using (true);
+drop policy if exists users_update_admin on public.users;
+create policy users_update_admin on public.users
+  for update to authenticated using (public.is_admin());
+drop policy if exists users_update_own on public.users;
+create policy users_update_own on public.users
+  for update to authenticated
+  using (auth.uid() = id)
+  with check (
+    auth.uid() = id
+    and role = (select u.role from public.users u where u.id = auth.uid())
+  );
+
 commit;

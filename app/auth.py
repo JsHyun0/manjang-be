@@ -35,19 +35,14 @@ def require_auth(authorization: Optional[str] = Header(default=None)) -> str:
     return user_id
 
 
-def require_admin(user_id: str = Depends(require_auth)) -> str:
-    """DB의 public.users.role을 직접 조회하여 admin 여부를 확인합니다.
-    user_metadata는 사용하지 않으므로 클라이언트 위변조에 안전합니다.
-    """
-    sb = get_supabase()
-    result = sb.table("users").select("role").eq("id", user_id).limit(1).execute()
-    if not result.data or result.data[0].get("role") != "admin":
-        raise HTTPException(status_code=403, detail="관리자 권한이 필요합니다.")
-    return user_id
-
-
 def is_admin_user(user_id: str) -> bool:
-    """소유자 확인과 병행하여 admin 여부를 인라인으로 확인할 때 쓰는 헬퍼."""
+    """DB의 public.users.role을 직접 조회한다. user_metadata는 쓰지 않으므로 클라이언트 위변조에 안전하다."""
     sb = get_supabase()
     result = sb.table("users").select("role").eq("id", user_id).limit(1).execute()
     return bool(result.data and result.data[0].get("role") == "admin")
+
+
+def require_admin(user_id: str = Depends(require_auth)) -> str:
+    if not is_admin_user(user_id):
+        raise HTTPException(status_code=403, detail="관리자 권한이 필요합니다.")
+    return user_id

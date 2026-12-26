@@ -261,48 +261,25 @@ def reset_member_password(user_id: str, _: str = Depends(require_admin)):
     return {"ok": True}
 
 
-@router.get("/me", response_model=MemberProfile)
-def get_my_profile(user_id: str = Depends(require_auth)):
-    sb = get_supabase()
-    resp = (
-        sb.table("users")
-        .select("id,email,name,student_id,major,generation,role,must_change_password")
-        .eq("id", user_id)
-        .limit(1)
-        .execute()
-    )
-    if not resp.data:
-        raise HTTPException(status_code=404, detail="회원 정보를 찾을 수 없습니다.")
-    return resp.data[0]
-
-
 @router.get("/me/debates", response_model=List[MyDebateItem])
 def list_my_debates(user_id: str = Depends(require_auth)):
     sb = get_supabase()
-    part_resp = (
+    resp = (
         sb.table("debate_participants")
-        .select("debate_id,side")
+        .select("side,debates(id,topic_text,debate_date,debate_type,winner_side)")
         .eq("user_id", user_id)
-        .execute()
-    )
-    participations = part_resp.data or []
-    if not participations:
-        return []
-
-    side_by_debate = {p["debate_id"]: p["side"] for p in participations}
-    debate_resp = (
-        sb.table("debates")
-        .select("id,topic_text,debate_date,debate_type,winner_side")
-        .in_("id", list(side_by_debate.keys()))
-        .order("debate_date", desc=True)
         .execute()
     )
 
     items: List[MyDebateItem] = []
-    for debate in debate_resp.data or []:
-        side = "con" if side_by_debate.get(debate["id"]) == "con" else "pro"
+    for part in resp.data or []:
+        debate = part.get("debates")
+        if not debate:
+            continue
+        side = "con" if part.get("side") == "con" else "pro"
         winner = debate.get("winner_side")
         if winner not in ("pro", "con"):
+            winner = None
             result = "pending"
         elif winner == side:
             result = "win"
@@ -315,10 +292,11 @@ def list_my_debates(user_id: str = Depends(require_auth)):
                 date=debate.get("debate_date"),
                 debate_type=debate.get("debate_type") or "자유토론",
                 side=side,
-                winner_side=winner if winner in ("pro", "con") else None,
+                winner_side=winner,
                 result=result,
             )
         )
+    items.sort(key=lambda item: item.date, reverse=True)
     return items
 
 
@@ -326,16 +304,13 @@ def list_my_debates(user_id: str = Depends(require_auth)):
 def member_stats():
     """회원별 통산 전적. winner_side가 기록된 토론만 승/패로 집계합니다."""
     sb = get_supabase()
-    users_resp = sb.table("users").select("id,name,generation,major,role").execute()
+    users_resp = sb.table("users").select("id,name,generation,major").execute()
     parts_resp = (
         sb.table("debate_participants")
-        .select("user_id,debate_id,side")
+        .select("user_id,side,debates(winner_side)")
         .not_.is_("user_id", "null")
         .execute()
     )
-    debates_resp = sb.table("debates").select("id,winner_side").execute()
-
-    winner_by_debate = {d["id"]: d.get("winner_side") for d in debates_resp.data or []}
 
     stats: Dict[str, MemberStatsRow] = {}
     for user in users_resp.data or []:
@@ -351,7 +326,7 @@ def member_stats():
         if row is None:
             continue
         row.total += 1
-        winner = winner_by_debate.get(part.get("debate_id"))
+        winner = (part.get("debates") or {}).get("winner_side")
         if winner not in ("pro", "con"):
             continue
         if winner == part.get("side"):

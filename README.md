@@ -44,15 +44,13 @@ Supabase의 SQL Editor에서 `sql/schema.sql` 내용을 실행하여 테이블�
 
 ### API 개요
 - Health: `GET /health`
-- Records
-  - `GET /records` (검색/필터/정렬 지원)
-  - `POST /records`
-  - `PUT /records/{id}`
-  - `DELETE /records/{id}`
 - Reservations
-  - `GET /reservations` (옵션: `date=YYYY-MM-DD`)
-  - `POST /reservations`
-  - `DELETE /reservations/{id}`
+  - `GET /reservations` (옵션: `date=YYYY-MM-DD` 또는 `start`/`end`)
+  - `POST /reservations`, `PATCH /reservations/{id}`, `DELETE /reservations/{id}` (로그인 필요)
+- Members: `POST /members/sync`, `GET /members`, `POST /members/{id}/reset-password` (관리자), `GET /members/me/debates`, `GET /members/stats`
+- Auth: `POST /auth/login-lookup`, `POST /auth/change-password`
+
+토론(`debates`)은 프론트가 Supabase에 직접 읽고 쓰므로 백엔드 엔드포인트가 없습니다.
 
 ### CORS
 기본 허용 오리진은 `http://localhost:5173` 입니다. 필요 시 `.env`의 `ALLOWED_ORIGINS`를 수정하세요.

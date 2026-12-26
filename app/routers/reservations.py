@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from typing import List, Optional
 from uuid import UUID
 
@@ -24,6 +24,7 @@ def list_reservations(
     end: Optional[date] = Query(default=None),
     date_eq: Optional[date] = Query(default=None, alias="date"),
 ):
+    """starts_at 기준 [start, end) 범위의 예약. `date`는 하루치 단축 표기."""
     sb = get_supabase()
     query = sb.table("reservations").select(RESERVATION_SELECT_COLUMNS)
     if date_eq is not None:
@@ -31,120 +32,64 @@ def list_reservations(
         end = date_eq + timedelta(days=1)
 
     if start is not None:
-        start_at = f"{start.isoformat()}T00:00:00Z"
-        query = query.gte("starts_at", start_at)
-
+        query = query.gte("starts_at", f"{start.isoformat()}T00:00:00Z")
     if end is not None:
-        end_exclusive = f"{end.isoformat()}T00:00:00Z"
-        query = query.lt("starts_at", end_exclusive)
+        query = query.lt("starts_at", f"{end.isoformat()}T00:00:00Z")
 
     resp = query.order("starts_at", desc=False).execute()
     return resp.data or []
 
 
-@router.get("/month", response_model=List[Reservation])
-def list_reservations_around_month(date_eq: date = Query(alias="date")):
-    sb = get_supabase()
-    year = date_eq.year
-    month = date_eq.month
-
-    if month == 1:
-        prev_year, prev_month = year - 1, 12
-    else:
-        prev_year, prev_month = year, month - 1
-
-    if month == 12:
-        next_year, next_month = year + 1, 1
-    else:
-        next_year, next_month = year, month + 1
-
-    prev_start = datetime(prev_year, prev_month, 1, 0, 0, 0, tzinfo=timezone.utc)
-    if next_month == 12:
-        after_next_year, after_next_month = next_year + 1, 1
-    else:
-        after_next_year, after_next_month = next_year, next_month + 1
-    end_exclusive = datetime(after_next_year, after_next_month, 1, 0, 0, 0, tzinfo=timezone.utc)
-
-    query = (
-        sb.table("reservations")
-        .select(RESERVATION_SELECT_COLUMNS)
-        .gte("starts_at", prev_start.isoformat())
-        .lt("starts_at", end_exclusive.isoformat())
-        .order("starts_at", desc=False)
-    )
-    resp = query.execute()
-    return resp.data or []
-
-
-def _check_overlap(sb, starts_at: datetime, ends_at: datetime) -> bool:
-    overlap = (
-        sb.table("reservations")
-        .select("id")
-        .lt("starts_at", ends_at.isoformat())
-        .gt("ends_at", starts_at.isoformat())
-        .limit(1)
-        .execute()
-    )
-    return bool(overlap.data)
-
-
-def _warn_opponent_same_debate(sb, debate_id: UUID, reserved_by: Optional[UUID], starts_at: datetime, ends_at: datetime) -> bool:
-    if not reserved_by:
-        return False
-
+def _warn_opponent_same_debate(sb, debate_id: UUID, reserved_by: UUID, starts_at: datetime, ends_at: datetime) -> bool:
+    """같은 토론의 상대 진영이 겹치는 시간에 이미 예약했는지 확인한다."""
     my_side_resp = (
         sb.table("debate_participants")
         .select("side")
         .eq("debate_id", str(debate_id))
         .eq("user_id", str(reserved_by))
-        .single()
+        .limit(1)
         .execute()
     )
     if not my_side_resp.data:
         raise HTTPException(status_code=400, detail="해당 토론 참가자만 선택할 수 있습니다.")
-    my_side = my_side_resp.data["side"]
-    opponent_side = "con" if my_side == "pro" else "pro"
+    opponent_side = "con" if my_side_resp.data[0]["side"] == "pro" else "pro"
 
-    other_resps = (
+    others = (
         sb.table("reservations")
-        .select("id, reserved_by")
+        .select("reserved_by")
         .eq("debate_id", str(debate_id))
         .lt("starts_at", ends_at.isoformat())
         .gt("ends_at", starts_at.isoformat())
         .execute()
     )
-    if not other_resps.data:
-        return False
-
-    user_ids = [row["reserved_by"] for row in other_resps.data]
+    user_ids = [row["reserved_by"] for row in others.data or [] if row.get("reserved_by")]
     if not user_ids:
         return False
 
-    parts = (
+    opponents = (
         sb.table("debate_participants")
-        .select("user_id, side")
-        .eq("debate_id", debate_id)
+        .select("user_id")
+        .eq("debate_id", str(debate_id))
+        .eq("side", opponent_side)
         .in_("user_id", user_ids)
+        .limit(1)
         .execute()
     )
-    for p in parts.data or []:
-        if p["side"] == opponent_side:
-            return True
-    return False
+    return bool(opponents.data)
 
 
 @router.post("", response_model=ReservationCreateResponse)
 def create_reservation(payload: ReservationCreate, user_id: str = Depends(require_auth)):
-    sb = get_supabase()
+    if payload.ends_at <= payload.starts_at:
+        raise HTTPException(status_code=400, detail="종료 시각은 시작 시각보다 뒤여야 합니다.")
 
     # 본인 명의 예약인지 확인 (admin은 타인 대리 예약 가능)
-    if payload.reserved_by is not None and str(payload.reserved_by) != user_id:
-        if not is_admin_user(user_id):
-            raise HTTPException(status_code=403, detail="본인 명의로만 예약할 수 있습니다.")
-
-    # reserved_by 미설정 시 인증된 사용자로 자동 설정
     if payload.reserved_by is None:
         payload = payload.model_copy(update={"reserved_by": UUID(user_id)})
+    elif str(payload.reserved_by) != user_id and not is_admin_user(user_id):
+        raise HTTPException(status_code=403, detail="본인 명의로만 예약할 수 있습니다.")
+
+    sb = get_supabase()
 
     # 동시 예약 허용 검사 (최대 2팀)
     overlap_resp = (
@@ -160,8 +105,7 @@ def create_reservation(payload: ReservationCreate, user_id: str = Depends(requir
         raise HTTPException(status_code=409, detail="이미 해당 시간대에 최대 예약 인원(2팀)이 차 있습니다.")
 
     if len(existing) == 1:
-        existing_allows = existing[0].get("allow_simultaneous", False)
-        if not existing_allows:
+        if not existing[0].get("allow_simultaneous", False):
             raise HTTPException(status_code=409, detail="해당 시간대의 기존 예약이 동시 예약을 허용하지 않습니다.")
         if not payload.allow_simultaneous:
             raise HTTPException(status_code=409, detail="이미 예약된 시간대에는 동시 예약 허용이 필요합니다.")
@@ -176,54 +120,48 @@ def create_reservation(payload: ReservationCreate, user_id: str = Depends(requir
             payload.ends_at,
         )
 
-    payload_dict = payload.model_dump(mode="json", exclude_none=True)
-    resp = sb.table("reservations").insert(payload_dict).execute()
+    resp = sb.table("reservations").insert(payload.model_dump(mode="json", exclude_none=True)).execute()
     if not resp.data:
         raise HTTPException(status_code=500, detail="Failed to create reservation")
-    created = resp.data[0] if isinstance(resp.data, list) else resp.data
-    return {"reservation": created, "warn_opponent_booked": warn_opponent}
+    return {"reservation": resp.data[0], "warn_opponent_booked": warn_opponent}
+
+
+def _get_own_reservation(sb, reservation_id: str, user_id: str, action: str) -> dict:
+    """예약을 조회하고 본인(또는 admin) 소유인지 확인한다."""
+    found = (
+        sb.table("reservations")
+        .select(RESERVATION_SELECT_COLUMNS)
+        .eq("id", reservation_id)
+        .limit(1)
+        .execute()
+    )
+    if not found.data:
+        raise HTTPException(status_code=404, detail="Reservation not found")
+    row = found.data[0]
+    if str(row.get("reserved_by") or "") != user_id and not is_admin_user(user_id):
+        raise HTTPException(status_code=403, detail=f"본인의 예약만 {action}할 수 있습니다.")
+    return row
 
 
 @router.delete("/{reservation_id}")
-def cancel_reservation(reservation_id: str, user_id: str = Depends(require_auth)):
+def cancel_reservation(reservation_id: UUID, user_id: str = Depends(require_auth)):
     sb = get_supabase()
-    exists = (
-        sb.table("reservations").select("id,reserved_by").eq("id", reservation_id).limit(1).execute()
-    )
-    if not exists.data:
-        raise HTTPException(status_code=404, detail="Reservation not found")
-
-    reserved_by = str(exists.data[0].get("reserved_by") or "")
-    if reserved_by != user_id and not is_admin_user(user_id):
-        raise HTTPException(status_code=403, detail="본인의 예약만 취소할 수 있습니다.")
-
-    sb.table("reservations").delete().eq("id", reservation_id).execute()
-    return {"ok": True, "id": reservation_id}
+    _get_own_reservation(sb, str(reservation_id), user_id, "취소")
+    sb.table("reservations").delete().eq("id", str(reservation_id)).execute()
+    return {"ok": True, "id": str(reservation_id)}
 
 
 @router.patch("/{reservation_id}", response_model=Reservation)
-def update_reservation(reservation_id: str, payload: ReservationUpdate, user_id: str = Depends(require_auth)):
+def update_reservation(reservation_id: UUID, payload: ReservationUpdate, user_id: str = Depends(require_auth)):
     sb = get_supabase()
-
-    exists = (
-        sb.table("reservations").select("id,reserved_by").eq("id", reservation_id).limit(1).execute()
-    )
-    if not exists.data:
-        raise HTTPException(status_code=404, detail="Reservation not found")
-
-    reserved_by = str(exists.data[0].get("reserved_by") or "")
-    if reserved_by != user_id and not is_admin_user(user_id):
-        raise HTTPException(status_code=403, detail="본인의 예약만 수정할 수 있습니다.")
+    row = _get_own_reservation(sb, str(reservation_id), user_id, "수정")
 
     update_dict = payload.model_dump(exclude_none=True)
     if not update_dict:
-        return exists.data[0]
+        return row
 
-    updated = sb.table("reservations").update(update_dict).eq("id", reservation_id).execute()
-    # update는 기본적으로 변경된 행을 돌려주므로 재조회 왕복을 생략한다
-    if updated.data:
-        return updated.data[0]
-    row = sb.table("reservations").select("*").eq("id", reservation_id).limit(1).execute()
-    if not row.data:
+    # update는 변경된 행을 돌려주므로 재조회 왕복이 필요 없다
+    updated = sb.table("reservations").update(update_dict).eq("id", str(reservation_id)).execute()
+    if not updated.data:
         raise HTTPException(status_code=404, detail="Reservation not found")
-    return row.data[0]
+    return updated.data[0]

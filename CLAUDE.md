@@ -24,19 +24,17 @@ Single `app/` package — no sub-packages except `routers/`.
 | `main.py` | FastAPI app, CORS middleware, router registration |
 | `config.py` | Env loading with `get_env()` (strips stray quotes); `get_allowed_origins()` accepts JSON array or CSV string; dev + prod origins always merged in |
 | `db.py` | `get_supabase()` — TTL-cached singleton Supabase client (default 5 min, `SUPABASE_CLIENT_TTL_SECONDS`) |
-| `models.py` | Pydantic v2 models for all three domains |
-| `routers/debates.py` | Debates CRUD + participants (`debate_participants` table) + winner setting |
-| `routers/reservations.py` | Room reservations — overlap check helper, opponent-booking warning logic, `/month` bulk query endpoint |
-| `routers/records.py` | Legacy debate records CRUD with Supabase `or_()` full-text search |
-| `routers/members.py` | Member sheet sync (Google Sheet CSV export → uploaded CSV fallback), member list, admin password reset, `/members/me`, `/members/me/debates`, `/members/stats` win-loss aggregation |
+| `models.py` | Pydantic v2 models (reservations, members) |
+| `routers/reservations.py` | Room reservations — simultaneous-booking rule (max 2 teams, both must allow), opponent-booking warning, owner/admin check for update/cancel |
+| `routers/members.py` | Member sheet sync (Google Sheet CSV export → uploaded CSV fallback), member list, admin password reset, `/members/me/debates`, `/members/stats` win-loss aggregation |
 | `routers/account.py` | `/auth/login-lookup` (이름+학번 → 이메일), `/auth/change-password` (admin API로 비밀번호 변경 + `must_change_password` 해제) |
 
 ### Key design notes
 
-- **supabase-py 2.x** does not support chaining `.select()` after `.update()` or `.delete()`, so routers that need the updated row do a separate re-fetch.
-- Overlap detection in `reservations.py` (`_check_overlap`) is intentionally commented out — enforcement is relaxed for now.
+- Debates have no backend router: the frontend reads/writes `debates` and `debate_participants` through Supabase directly (RLS `is_admin()` guards writes).
+- **supabase-py 2.x** does not support chaining `.select()` after `.insert()` / `.update()` / `.delete()`; `execute()` already returns the affected rows.
+- Related rows are fetched with PostgREST embedding (`debate_participants.select("side,debates(...)")`) instead of a second query.
 - `ReservationCreateResponse` includes a `warn_opponent_booked` flag: set when the opposing debate team member has already booked overlapping time in the same debate.
-- `records` router search uses Supabase `or_()` with `ilike` for text fields and `cs` (contains) for the `participantNames` array column.
 
 ## Environment variables
 
@@ -47,7 +45,7 @@ SUPABASE_JWT_SECRET
 ALLOWED_ORIGINS          # JSON array or CSV; dev + prod origins always appended
 SUPABASE_CLIENT_TTL_SECONDS=300  # optional
 MEMBER_SHEET_URL         # 멤버 명단 구글시트 URL (동기화 기본 소스)
-MEMBER_EMAIL_DOMAIN      # 사전 등록 회원 가상 이메일 도메인 (default: member.manzzang.com)
+MEMBER_EMAIL_DOMAIN      # 사전 등록 회원 가상 이메일 도메인 (default: member.manjang.site)
 ```
 
 ## Deployment

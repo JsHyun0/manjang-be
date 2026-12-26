@@ -1,13 +1,10 @@
-import os
-from typing import List
 import json
+import os
+from typing import List, Optional
 
 from dotenv import load_dotenv
 
-
 load_dotenv()
-
-from typing import List, Optional
 
 
 def normalize_env_value(value: Optional[str]) -> Optional[str]:
@@ -31,8 +28,6 @@ def get_env(name: str, default: Optional[str] = None) -> Optional[str]:
     return value
 
 
-SUPABASE_URL: Optional[str] = get_env("SUPABASE_URL")
-SUPABASE_SERVICE_ROLE_KEY: Optional[str] = get_env("SUPABASE_SERVICE_ROLE_KEY")
 SUPABASE_JWT_SECRET: Optional[str] = get_env("SUPABASE_JWT_SECRET")
 
 # 회원 시트 동기화: 기본 구글 스프레드시트 URL (관리자 요청에서 덮어쓸 수 있음)
@@ -80,7 +75,7 @@ def get_allowed_origins() -> List[str]:
 
 
 def require_env(name: str) -> str:
-    value = normalize_env_value(os.getenv(name))
+    value = get_env(name)
     if not value:
         raise RuntimeError(f"Missing required environment variable: {name}")
     return value
