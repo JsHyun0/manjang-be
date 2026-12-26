@@ -32,6 +32,7 @@ end $$;
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = public
 as $$
 begin
   new.updated_at = now();
@@ -56,7 +57,6 @@ create table if not exists public.users (
 );
 
 create index if not exists idx_users_email on public.users(email);
-create unique index if not exists idx_users_student_id on public.users(student_id);
 
 drop trigger if exists trg_users_updated_at on public.users;
 create trigger trg_users_updated_at
@@ -274,12 +274,18 @@ returns boolean
 language sql
 stable
 security definer
+set search_path = public
 as $$
   select exists (
     select 1 from public.users
     where id = auth.uid() and role = 'admin'
   );
 $$;
+
+-- 트리거 함수는 API로 호출될 필요가 없다. is_admin()은 정책 평가용으로 authenticated만 유지.
+revoke execute on function public.sync_auth_user_to_public_users() from public, anon, authenticated;
+revoke execute on function public.set_updated_at() from public, anon, authenticated;
+revoke execute on function public.is_admin() from public, anon;
 
 alter table public.users enable row level security;
 alter table public.debates enable row level security;
@@ -309,27 +315,22 @@ create policy reservations_select_public on public.reservations
   for select to anon, authenticated using (true);
 drop policy if exists reservations_insert_own on public.reservations;
 create policy reservations_insert_own on public.reservations
-  for insert to authenticated with check (reserved_by = auth.uid() or public.is_admin());
+  for insert to authenticated with check (reserved_by = (select auth.uid()) or (select public.is_admin()));
 drop policy if exists reservations_update_owner_admin on public.reservations;
 create policy reservations_update_owner_admin on public.reservations
-  for update to authenticated using (reserved_by = auth.uid() or public.is_admin());
+  for update to authenticated using (reserved_by = (select auth.uid()) or (select public.is_admin()));
 drop policy if exists reservations_delete_owner_admin on public.reservations;
 create policy reservations_delete_owner_admin on public.reservations
-  for delete to authenticated using (reserved_by = auth.uid() or public.is_admin());
+  for delete to authenticated using (reserved_by = (select auth.uid()) or (select public.is_admin()));
 
-drop policy if exists users_select_authenticated on public.users;
-create policy users_select_authenticated on public.users
-  for select to authenticated using (true);
+-- 학번이 초기 비밀번호이므로 회원은 본인 행만, 관리자는 전체를 읽는다.
+-- 본인 직접 수정 정책은 두지 않는다 (비밀번호 변경은 백엔드가 service role로 처리).
+drop policy if exists users_select_self_or_admin on public.users;
+create policy users_select_self_or_admin on public.users
+  for select to authenticated
+  using (id = (select auth.uid()) or (select public.is_admin()));
 drop policy if exists users_update_admin on public.users;
 create policy users_update_admin on public.users
   for update to authenticated using (public.is_admin());
-drop policy if exists users_update_own on public.users;
-create policy users_update_own on public.users
-  for update to authenticated
-  using (auth.uid() = id)
-  with check (
-    auth.uid() = id
-    and role = (select u.role from public.users u where u.id = auth.uid())
-  );
 
 commit;
